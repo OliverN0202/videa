@@ -1,0 +1,539 @@
+<!DOCTYPE html>
+<html lang="hu">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Filmkereső</title>
+<style>
+body{margin:0;padding:20px;background:#14161c;color:#eee;font:16px system-ui,sans-serif}
+button,input{font:inherit;color:#eee;background:#242833;border:1px solid #3a4050;border-radius:8px;padding:9px 14px;cursor:pointer}
+:focus{outline:3px solid #ffc53d}
+svg{width:18px;height:18px;vertical-align:-3px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;margin-right:6px}
+header{display:flex;align-items:flex-start}
+header>*{margin-right:10px}
+header svg{margin:0}
+#box{position:relative;flex:1;max-width:480px}
+#q{width:100%;box-sizing:border-box;cursor:text}
+#sug{position:absolute;left:0;right:0;top:100%;background:#242833;border-radius:8px;z-index:3}
+#sug button{display:block;width:100%;text-align:left;border:0}
+#menu{position:fixed;top:0;bottom:0;left:0;width:220px;overflow:auto;background:#1c1f28;padding:12px;z-index:5}
+#menu button{display:block;width:100%;text-align:left;margin-bottom:6px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));grid-gap:14px;margin:14px 0}
+.card{padding:6px;text-align:left;align-self:start}
+.card img,.noimg{width:100%;aspect-ratio:2/3;object-fit:cover;border-radius:6px;display:block;margin-bottom:6px;background:#333a4a}
+small{display:block;color:#a7adbd}
+.bio{grid-column:span 2;background:#242833;border-radius:8px;padding:14px;line-height:1.5}
+.bio img{width:45%;float:left;margin:0 12px 8px 0;border-radius:6px}
+.years{display:flex;overflow-x:auto;padding:6px 3px}
+.years button{margin-right:6px;flex:none}
+.on{background:#ffc53d;color:#14161c}
+.hero img,.hero .noimg{width:260px;float:left;margin:0 20px 12px 0}
+.hero p{max-width:70ch;line-height:1.5}
+h2{clear:both}
+.acts button{margin:0 8px 8px 0}
+.play{background:#ffc53d;color:#14161c;border-color:#ffc53d;font-weight:600;padding:10px 26px}
+#player{clear:both}
+#player iframe{display:block;width:100%;max-width:960px;aspect-ratio:16/9;height:auto;border:0;margin:10px 0;background:#000}
+[hidden]{display:none!important}
+footer{clear:both;margin-top:30px;font-size:12px;color:#8a90a0}
+</style>
+</head>
+<body>
+<div id="setup" hidden>
+  <p><label>TMDB Read Access Token vagy API-kulcs<br><input id="key" type="password"></label></p>
+  <p><label>Videa OpenAPI kulcs<br><input id="openKey" autocomplete="off" spellcheck="false"></label></p>
+  <p><label>Videa PlayerAPI kulcs<br><input id="playerKey" autocomplete="off" spellcheck="false"></label></p>
+  <button id="save">Mentés</button>
+</div>
+<div id="app" hidden>
+  <header>
+    <button id="burger" aria-label="Kategóriák"></button>
+    <button id="backBtn" aria-label="Vissza"></button>
+    <div id="box"><input id="q" autocomplete="off" placeholder="Film, sorozat vagy színész"><div id="sug"></div></div>
+    <button id="go" aria-label="Keresés"></button>
+    <button id="reset">Kulcs</button>
+  </header>
+  <nav id="menu" hidden></nav>
+  <main id="view"></main>
+</div>
+<p id="msg" role="status"></p>
+<footer>This product uses the TMDB API but is not endorsed or certified by TMDB.</footer>
+<script>
+var $ = function (id) { return document.getElementById(id); };
+var ICON = {
+  menu: 'M4 6h16M4 12h16M4 18h16', back: 'M15 5l-7 7 7 7',
+  search: 'M11 4a7 7 0 100 14 7 7 0 000-14zM16 16l5 5',
+  movie: 'M4 5h16v14H4zM8 5v14M16 5v14', tv: 'M3 7h18v12H3zM8 3l4 4 4-4',
+  person: 'M12 4a4 4 0 100 8 4 4 0 000-8zM4 21c1-8 15-8 16 0'
+};
+var TMDB_TOKEN = '';
+var VIDEA_OPEN_KEY = '', VIDEA_PLAYER_KEY = '';
+try {
+  VIDEA_OPEN_KEY = localStorage.getItem('videaOpenKey') || VIDEA_OPEN_KEY;
+  VIDEA_PLAYER_KEY = localStorage.getItem('videaPlayerKey') || VIDEA_PLAYER_KEY;
+} catch (e) {}
+var videa, player, playerApi = false;
+var key = '', nav = 0, sugSeq = 0, timer, history_ = [], cache = {};
+key = TMDB_TOKEN;
+try { key = localStorage.getItem('tmdbKey') || TMDB_TOKEN; } catch (e) {}
+
+function el(tag, text, parent, cls) {
+  var e = document.createElement(tag);
+  if (text) e.textContent = text;
+  if (cls) e.className = cls;
+  if (parent) parent.appendChild(e);
+  return e;
+}
+function icon(name, parent) {
+  parent.insertAdjacentHTML('afterbegin', '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="' + ICON[name] + '"/></svg>');
+}
+function btn(text, parent, fn, cls) {
+  var b = el('button', text, parent, cls);
+  b.onclick = fn;
+  return b;
+}
+function pic(path, parent) {
+  if (!path) return el('div', '', parent, 'noimg');
+  var i = el('img', '', parent);
+  i.loading = 'lazy';
+  i.alt = '';
+  i.src = 'https://image.tmdb.org/t/p/w342' + path;
+}
+function year(x) { return (x.release_date || x.first_air_date || '').slice(0, 4); }
+
+async function api(path, params) {
+  var url = new URL('https://api.themoviedb.org/3' + path), opt = {};
+  params = Object.assign({ language: 'hu-HU' }, params);
+  Object.keys(params).forEach(function (k) { if (params[k]) url.searchParams.set(k, params[k]); });
+  var id = url.toString();
+  if (cache[id]) return cache[id];
+  if (key.indexOf('eyJ') === 0) opt.headers = { Authorization: 'Bearer ' + key };
+  else url.searchParams.set('api_key', key);
+  var r = await fetch(url.toString(), opt);
+  if (!r.ok) throw new Error(r.status === 401 ? 'Hibás API-kulcs.' : 'TMDB hiba: ' + r.status);
+  return (cache[id] = await r.json());
+}
+
+function card(x, parent, type) {
+  type = x.media_type || type;
+  var person = type === 'person';
+  var b = btn('', parent, function () { go([person ? personPage : titlePage, type, x.id]); }, 'card');
+  pic(person ? x.profile_path : x.poster_path, b);
+  el('div', x.title || x.name, b);
+  var s = el('small', person ? 'Színész / alkotó' : year(x), b);
+  icon(type, s);
+}
+
+// Navigation: every screen is a function that fills a box; history makes Back work
+async function render(entry, focus) {
+  var n = ++nav, box = document.createElement('div');
+  closePopups();
+  $('msg').textContent = 'Betöltés…';
+  try {
+    await entry[0](box, entry[1], entry[2]);
+    if (n !== nav) return;
+    $('view').textContent = '';
+    $('view').appendChild(box);
+    $('msg').textContent = '';
+    var all = $('view').querySelectorAll('button');
+    if (focus >= 0 && all[focus]) all[focus].focus();
+    else { window.scrollTo(0, 0); if (all[0]) all[0].focus(); else $('q').focus(); }
+  } catch (e) {
+    if (n === nav) $('msg').textContent = e instanceof TypeError ? 'Nincs kapcsolat a TMDB-vel.' : e.message;
+  }
+}
+function go(entry) {
+  var top = history_[history_.length - 1];
+  if (top) top.focus = Array.prototype.indexOf.call($('view').querySelectorAll('button'), document.activeElement);
+  history_.push(entry);
+  render(entry);
+}
+function back() {
+  if (history_.length < 2) return;
+  history_.pop();
+  var e = history_[history_.length - 1];
+  render(e, e.focus);
+}
+
+// Grid with a "more" button for paged lists
+async function paged(box, path, params, type) {
+  var grid = el('div', '', box, 'grid'), page = 1, more;
+  async function load() {
+    var d = await api(path, Object.assign({ page: page }, params));
+    d.results.forEach(function (x) { card(x, grid, type); });
+    if (!grid.children.length) el('p', 'Nincs találat.', grid);
+    if (page++ >= d.total_pages && more) more.remove();
+    return d;
+  }
+  var first = await load();
+  if (first.total_pages > 1) more = btn('Több', box, function () {
+    load().catch(function () { $('msg').textContent = 'Nem sikerült betölteni.'; });
+  });
+}
+async function searchPage(box, q) {
+  el('h2', 'Találatok: ' + q, box);
+  await paged(box, '/search/multi', { query: q });
+}
+async function genrePage(box, genre, y) {
+  el('h2', genre.name + (y ? ' – ' + y : ''), box);
+  var row = el('div', '', box, 'years');
+  function pick(label, value) {
+    btn(label, row, function () {
+      history_[history_.length - 1] = [genrePage, genre, value];
+      render(history_[history_.length - 1]);
+    }, value === (y || 0) ? 'on' : '');
+  }
+  pick('Minden év', 0);
+  for (var i = new Date().getFullYear(); i >= 1950; i--) pick(String(i), i);
+  await paged(box, '/discover/movie', { with_genres: genre.id, primary_release_year: y, sort_by: 'popularity.desc' }, 'movie');
+}
+
+// Saved data: lists (the first one is Favourites) and TMDB -> Videa matches
+function read(name, fallback) {
+  try { return JSON.parse(localStorage.getItem(name)) || fallback; } catch (e) { return fallback; }
+}
+function write(name, value) {
+  try { localStorage.setItem(name, JSON.stringify(value)); }
+  catch (e) { $('msg').textContent = 'Nem sikerült menteni ezen az eszközön.'; }
+}
+var lists = read('lists', [{ name: 'Kedvencek', items: [] }]);
+var matches = read('videaMatches', {});
+
+function listLabel(i) { return i ? i + '. ' + lists[i].name : '★ ' + lists[0].name; }
+function indexIn(i, item) {
+  return lists[i].items.findIndex(function (x) { return x.id === item.id && x.media_type === item.media_type; });
+}
+function toggle(i, item) {
+  var at = indexIn(i, item);
+  if (at < 0) lists[i].items.push(item); else lists[i].items.splice(at, 1);
+  write('lists', lists);
+}
+function newList(parent, done) {
+  var input = el('input', '', parent);
+  input.placeholder = 'Új lista neve';
+  function create() {
+    var name = input.value.trim();
+    if (!name) { input.focus(); return; }
+    lists.push({ name: name, items: [] });
+    write('lists', lists);
+    done(lists.length - 1);
+  }
+  input.onenter = create;
+  btn('Létrehozás', parent, create);
+}
+function actions(parent, item) {
+  var row = el('div', '', parent, 'acts'), picker = el('div', '', parent, 'acts');
+  picker.hidden = true;
+  var fav = btn('', row, function () { toggle(0, item); paint(); });
+  function paint() { fav.textContent = indexIn(0, item) < 0 ? '☆ Kedvenc' : '★ Kedvenc'; }
+  paint();
+  function fill() {
+    picker.textContent = '';
+    lists.forEach(function (l, i) {
+      if (!i) return;
+      var b = btn((indexIn(i, item) < 0 ? '' : '✓ ') + listLabel(i), picker, function () {
+        toggle(i, item);
+        fill();
+        picker.querySelectorAll('button')[i - 1].focus();
+      });
+    });
+    newList(picker, function (i) { toggle(i, item); fill(); picker.querySelectorAll('button')[i - 1].focus(); });
+  }
+  btn('+ Listához', row, function () {
+    picker.hidden = !picker.hidden;
+    if (!picker.hidden) { fill(); picker.querySelector('button,input').focus(); }
+  });
+  return row;
+}
+async function listPage(box, i) {
+  var l = lists[i];
+  if (!l) { el('p', 'Ez a lista már nem létezik.', box); return; }
+  el('h2', listLabel(i), box);
+  var grid = el('div', '', box, 'grid');
+  l.items.forEach(function (x) { card(x, grid); });
+  if (!l.items.length) el('p', 'Még üres. Nyiss meg egy filmet, és add hozzá.', grid);
+  if (i) {
+    var sure = false;
+    var del = btn('Lista törlése', box, function () {
+      if (!sure) { sure = true; del.textContent = 'Biztosan törlöd?'; return; }
+      lists.splice(i, 1);
+      write('lists', lists);
+      history_.pop();
+      render(history_[history_.length - 1]);
+    });
+  }
+}
+
+// Videa playback
+function videaReady() { videa = new VIDEA.VideaOpenAPI(); }
+function playerApiReady() { playerApi = true; }
+
+function norm(t) {
+  return (t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+}
+function minutes(t) {
+  return String(t).split(':').reduce(function (sum, n) { return sum * 60 + Number(n); }, 0) / 60;
+}
+// Fallback that needs no OpenAPI: paste the address of a Videa video
+function addPaste(d, area) {
+  var row = el('div', '', area, 'acts'), input = el('input', '', row), note = el('small', '', area);
+  input.placeholder = 'Videa videó linkje';
+  function use() {
+    var m = input.value.trim().match(/(?:[?&]v=|[-\/])([A-Za-z0-9]{16})(?:$|[?&#\/])/);
+    if (m) show(d, area, m[1]); else note.textContent = 'Ez nem Videa videó link.';
+  }
+  input.onenter = use;
+  btn('Lejátszás linkből', row, use);
+}
+function videaError(area, e) {
+  var m = (e && e.message) || '';
+  area.textContent = /origin/i.test(m) ? 'A Videa nem engedélyezi ezt a címet. Add hozzá a webhelyet a kulcs beállításaiban.'
+    : /appid/i.test(m) ? 'A Videa nem fogadja el az OpenAPI kulcsot. Ellenőrizd a kulcsot és a címet, ahonnan az oldalt megnyitod.'
+    : 'Videa hiba: ' + (m || 'ismeretlen');
+  if (location.protocol === 'file:') area.textContent = 'A Videa keresés fájlból megnyitva nem működik. Tedd fel az oldalt egy webcímre, és add meg a címet a Videa beállításaiban.';
+}
+async function play(d, area, skipSaved) {
+  player = null;
+  if (matches[d.id] && !skipSaved) return show(d, area, matches[d.id]);
+  if (!videa) { area.textContent = 'A Videa még nem töltődött be. Próbáld újra.'; addPaste(d, area); return; }
+  area.textContent = 'Keresés a Videán…';
+  try {
+    var found = [], titles = [d.title, d.original_title];
+    for (var i = 0; i < titles.length && !found.length; i++) {
+      if (!titles[i]) continue;
+      var res = await videa.searchVideos(titles[i], 1);
+      // Keep videos about as long as the film, which drops trailers and clips
+      found = res.videos.filter(function (v) { return !d.runtime || Math.abs(minutes(v.duration) - d.runtime) <= 10; });
+    }
+    if (!area.isConnected) return;
+    var exact = found.length === 1 && d.runtime && [d.title, d.original_title].some(function (t) {
+      return norm(t) && (' ' + norm(found[0].title) + ' ').indexOf(' ' + norm(t) + ' ') >= 0;
+    });
+    if (exact && !skipSaved) return show(d, area, found[0].vcode);
+    area.textContent = '';
+    el('p', found.length ? 'Válaszd ki a megfelelő videót:' : 'Nincs találat a Videán.', area);
+    var row = el('div', '', area, 'acts');
+    found.forEach(function (v) {
+      btn(v.title + ' (' + v.duration + ')', row, function () { show(d, area, v.vcode); });
+    });
+    addPaste(d, area);
+    if (found.length) row.firstChild.focus();
+  } catch (e) { videaError(area, e); addPaste(d, area); }
+}
+function show(d, area, vcode) {
+  matches[d.id] = vcode;
+  write('videaMatches', matches);
+  area.textContent = '';
+  var frame = el('iframe', '', area);
+  frame.id = 'videaFrame';
+  frame.allow = 'autoplay; fullscreen';
+  frame.allowFullscreen = true;
+  frame.src = 'https://videa.hu/player?v=' + encodeURIComponent(vcode) + (location.protocol === 'file:' ? '' : '&enableJsApi=1&apiKey=' + encodeURIComponent(VIDEA_PLAYER_KEY));
+  var row = el('div', '', area, 'acts'), status = el('small', '', area);
+  function control(label, fn) {
+    return btn(label, row, function () {
+      if (player) fn(player); else status.textContent = 'A vezérlés még nem áll készen. Használd a lejátszó gombjait.';
+    });
+  }
+  var first = control('⏯ Lejátszás / szünet', function (p) { if (Number(p.isPlaying())) p.pauseVideo(); else p.playVideo(); });
+  control('−30 mp', function (p) { p.seekTo(Math.max(0, Number(p.getCurrentTime()) - 30)); });
+  control('+30 mp', function (p) { p.seekTo(Number(p.getCurrentTime()) + 30); });
+  control('Teljes képernyő', function (p) { p.requestFullscreen(); });
+  btn('Másik videó', row, function () {
+    delete matches[d.id];
+    write('videaMatches', matches);
+    play(d, area, true);
+  });
+  btn('✕ Bezárás', row, function () { player = null; area.textContent = ''; });
+  if (playerApi && location.protocol !== 'file:') new VIDEA.VideaPlayer({
+    iframeID: 'videaFrame',
+    events: {
+      onReady: function (p) { if (frame.isConnected) { player = p; p.playVideo(); } },
+      onKeyError: function () { status.textContent = 'Hibás PlayerAPI kulcs, vagy nem engedélyezett webhely.'; }
+    }
+  });
+  first.focus();
+}
+
+async function titlePage(box, type, id) {
+  var path = '/' + type + '/' + id, castKey = type === 'tv' ? 'aggregate_credits' : 'credits';
+  var d = await api(path, { append_to_response: castKey });
+  var text = d.overview || (await api(path, { language: 'en-US' })).overview;
+  var hero = el('div', '', box, 'hero');
+  el('h1', d.title || d.name, hero);
+  pic(d.poster_path, hero);
+  el('p', [
+    year(d),
+    d.genres.map(function (g) { return g.name; }).join(', '),
+    d.runtime && d.runtime + ' perc',
+    d.number_of_seasons && d.number_of_seasons + ' évad',
+    d.vote_count && '★ ' + d.vote_average.toFixed(1)
+  ].filter(Boolean).join(' | '), hero);
+  el('p', text || 'Nincs leírás.', hero);
+  var row = actions(hero, { id: d.id, media_type: type, title: d.title || d.name, poster_path: d.poster_path,
+    release_date: d.release_date || d.first_air_date });
+  if (type === 'movie') {
+    var area = el('div');
+    area.id = 'player';
+    var pb = el('button', '▶ Lejátszás', null, 'play');
+    pb.onclick = function () { play(d, area); };
+    row.insertBefore(pb, row.firstChild);
+    box.appendChild(area);
+  }
+  el('h2', 'Szereplők', box);
+  var grid = el('div', '', box, 'grid');
+  d[castKey].cast.forEach(function (c) {
+    var b = btn('', grid, function () { go([personPage, 'person', c.id]); }, 'card');
+    pic(c.profile_path, b);
+    el('div', c.name, b);
+    el('small', c.character || (c.roles && c.roles[0].character), b);
+  });
+}
+
+async function personPage(box, type, id) {
+  var p = await api('/person/' + id, { append_to_response: 'combined_credits' });
+  var bio = p.biography || (await api('/person/' + id, { language: 'en-US' })).biography || 'Nincs életrajz.';
+  var grid = el('div', '', box, 'grid'), info = el('div', '', grid, 'bio');
+  pic(p.profile_path, info);
+  el('h2', p.name, info).style.clear = 'none';
+  el('small', [p.birthday, p.deathday && '† ' + p.deathday, p.place_of_birth].filter(Boolean).join(' | '), info);
+  var t = el('p', bio.length > 400 ? bio.slice(0, 400) + '…' : bio, info);
+  if (bio.length > 400) {
+    var m = btn('Tovább olvasom', info, function () { t.textContent = bio; m.remove(); });
+  }
+  var seen = {};
+  p.combined_credits.cast
+    .filter(function (x) { var k = x.media_type + x.id; return seen[k] ? false : (seen[k] = true); })
+    .sort(function (a, b) { return year(b).localeCompare(year(a)); })
+    .forEach(function (x) { card(x, grid); });
+}
+
+function closePopups() {
+  sugSeq++;
+  clearTimeout(timer);
+  $('sug').textContent = '';
+  $('menu').hidden = true;
+}
+function search() {
+  var q = $('q').value.trim();
+  if (q) go([searchPage, q]);
+}
+$('q').oninput = function () {
+  clearTimeout(timer);
+  var q = this.value.trim(), n = ++sugSeq;
+  if (q.length < 2) { $('sug').textContent = ''; return; }
+  timer = setTimeout(async function () {
+    try {
+      var d = await api('/search/multi', { query: q });
+      if (n !== sugSeq) return;
+      $('sug').textContent = '';
+      d.results.slice(0, 7).forEach(function (x) {
+        var label = (x.title || x.name) + (year(x) ? ' (' + year(x) + ')' : '');
+        var b = btn(label, $('sug'), function () {
+          go([x.media_type === 'person' ? personPage : titlePage, x.media_type, x.id]);
+        });
+        icon(x.media_type, b);
+      });
+    } catch (e) {}
+  }, 300);
+};
+
+async function toggleMenu() {
+  var m = $('menu');
+  if (!m.hidden) { m.hidden = true; $('burger').focus(); return; }
+  closePopups();
+  try {
+    var list = (await api('/genre/movie/list')).genres;
+    m.textContent = '';
+    btn('✕ Bezárás', m, toggleMenu);
+    lists.forEach(function (l, i) {
+      btn(listLabel(i) + ' (' + l.items.length + ')', m, function () { go([listPage, i]); });
+    });
+    newList(m, function (i) { go([listPage, i]); });
+    el('h2', 'Kategóriák', m);
+    [{ id: 0, name: 'Összes film' }].concat(list).forEach(function (g) {
+      btn(g.name, m, function () { go([genrePage, g, 0]); });
+    });
+    m.hidden = false;
+    m.querySelectorAll('button')[1].focus();
+  } catch (e) { $('msg').textContent = 'Nem sikerült betölteni a kategóriákat.'; }
+}
+
+// Arrow keys / TV remote: jump to the nearest control in that direction
+function move(dx, dy) {
+  var cur = document.activeElement, a = cur.getBoundingClientRect(), best, score = Infinity;
+  var scope = $('menu').hidden ? document : $('menu');
+  scope.querySelectorAll('input,button').forEach(function (e) {
+    if (e === cur || !e.getClientRects().length) return;
+    var b = e.getBoundingClientRect();
+    var x = b.left + b.width / 2 - a.left - a.width / 2;
+    var y = dy ? b.top - a.top : b.top + b.height / 2 - a.top - a.height / 2;
+    var ahead = x * dx + y * dy, side = Math.abs(dx ? y : x);
+    if (ahead < 5 || (dx && side > a.height / 2)) return;
+    if (ahead + side * 2 < score) { score = ahead + side * 2; best = e; }
+  });
+  if (best) { best.focus(); best.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }
+}
+document.addEventListener('keydown', function (e) {
+  var typing = e.target.tagName === 'INPUT';
+  var dir = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+  if (e.key === 'Enter' && typing) {
+    e.preventDefault();
+    (e.target.onenter || (e.target.id === 'q' ? search : save))();
+  } else if (dir && !(typing && dir[0])) {
+    e.preventDefault();
+    move(dir[0], dir[1]);
+  } else if (e.key === 'Escape' || e.keyCode === 10009 || (e.key === 'Backspace' && !typing)) {
+    e.preventDefault();
+    if ($('sug').firstChild || !$('menu').hidden) { closePopups(); $('q').focus(); }
+    else back();
+  }
+});
+
+function start() {
+  $('setup').hidden = !!key;
+  $('app').hidden = !key;
+  $(key ? 'q' : 'key').focus();
+}
+function save() {
+  var v = $('key').value.trim(), open = $('openKey').value.trim(), play = $('playerKey').value.trim();
+  if (!v || !open || !play) { $('msg').textContent = 'Töltsd ki mindhárom mezőt.'; return; }
+  var changed = open !== VIDEA_OPEN_KEY || play !== VIDEA_PLAYER_KEY;
+  key = v;
+  cache = {};
+  try {
+    localStorage.setItem('tmdbKey', v);
+    localStorage.setItem('videaOpenKey', open);
+    localStorage.setItem('videaPlayerKey', play);
+  } catch (e) { $('msg').textContent = 'Nem sikerült menteni a kulcsokat ezen az eszközön.'; return; }
+  // The Videa scripts read their key only when they load, so reload after a change
+  if (changed) { location.reload(); return; }
+  $('msg').textContent = '';
+  start();
+}
+icon('menu', $('burger'));
+icon('back', $('backBtn'));
+icon('search', $('go'));
+$('save').onclick = save;
+$('go').onclick = search;
+$('burger').onclick = toggleMenu;
+$('backBtn').onclick = back;
+$('reset').onclick = function () {
+  closePopups();
+  $('key').value = key;
+  $('openKey').value = VIDEA_OPEN_KEY;
+  $('playerKey').value = VIDEA_PLAYER_KEY;
+  $('setup').hidden = false;
+  $('app').hidden = true;
+  $('key').focus();
+};
+function load(file, apiKey, callback) {
+  el('script', '', document.body).src = 'https://videa.hu/static/api/' + file + '?key=' + encodeURIComponent(apiKey) + '&callback=' + callback;
+}
+if (VIDEA_OPEN_KEY) load('open_api_v1.0.2.js', VIDEA_OPEN_KEY, 'videaReady');
+if (VIDEA_PLAYER_KEY) load('player_api_v1.0.3.js', VIDEA_PLAYER_KEY, 'playerApiReady');
+history_.push([function () {}]);
+start();
+</script>
+</body>
+</html>
