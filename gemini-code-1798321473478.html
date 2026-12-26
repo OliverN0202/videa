@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Matrix</title>
+<style>
+  body { margin: 40px; background: #111; color: #fff; font: 16px system-ui, sans-serif; text-align: center; }
+  img { width: 260px; border-radius: 8px; display: block; margin: 0 auto 20px; }
+  button { font-size: 24px; font-weight: bold; padding: 18px 48px; background: #ffc53d; color: #111; border: 0; border-radius: 10px; cursor: pointer; }
+  #player iframe { width: 100%; max-width: 960px; aspect-ratio: 16/9; border: 0; margin-top: 24px; background: #000; }
+  #status { margin-top: 14px; color: #ccc; }
+</style>
+</head>
+<body>
+
+<img id="cover" alt="The Matrix">
+<br>
+<button id="play">▶ PLAY THE MATRIX</button>
+<div id="status"></div>
+<div id="player"></div>
+
+<script>
+// Put your keys here (or leave empty to be prompted once)
+const TMDB_TOKEN = 'YOUR_TMDB_READ_ACCESS_TOKEN';
+const VIDEA_OPEN_KEY = 'YOUR_VIDEA_OPEN_API_KEY';
+const VIDEA_PLAYER_KEY = 'YOUR_VIDEA_PLAYER_API_KEY';
+
+// Optional: if you already have a 16-char Videa vcode, put it here to skip OpenAPI search completely
+const HARDCODED_VCODE = '';
+
+let videa = null;
+function videaReady() {
+  if (window.VIDEA && typeof VIDEA.VideaOpenAPI === 'function') {
+    videa = new VIDEA.VideaOpenAPI();
+  }
+}
+
+// 1. Load The Matrix poster from TMDB (ID 603)
+fetch('https://api.themoviedb.org/3/movie/603', {
+  headers: { Authorization: 'Bearer ' + TMDB_TOKEN }
+})
+  .then(r => r.json())
+  .then(d => {
+    if (d.poster_path) {
+      document.getElementById('cover').src = 'https://image.tmdb.org/t/p/w500' + d.poster_path;
+    }
+  })
+  .catch(() => {});
+
+// 2. Load Videa OpenAPI script
+if (!HARDCODED_VCODE && VIDEA_OPEN_KEY && !VIDEA_OPEN_KEY.startsWith('YOUR_')) {
+  const s = document.createElement('script');
+  s.src = 'https://videa.hu/static/api/open_api_v1.0.2.js?key=' + encodeURIComponent(VIDEA_OPEN_KEY) + '&callback=videaReady';
+  document.body.appendChild(s);
+}
+
+// 3. Embed helper
+function embed(vcode) {
+  const src = 'https://videa.hu/player?v=' + encodeURIComponent(vcode)
+    + (VIDEA_PLAYER_KEY && !VIDEA_PLAYER_KEY.startsWith('YOUR_')
+      ? '&enableJsApi=1&apiKey=' + encodeURIComponent(VIDEA_PLAYER_KEY)
+      : '');
+  document.getElementById('player').innerHTML =
+    `<iframe src="${src}" allow="autoplay; fullscreen" allowfullscreen></iframe>`;
+  document.getElementById('status').textContent = '';
+}
+
+// 4. Play button
+document.getElementById('play').onclick = async () => {
+  const status = document.getElementById('status');
+  if (HARDCODED_VCODE) {
+    embed(HARDCODED_VCODE);
+    return;
+  }
+  if (!videa) {
+    status.textContent = 'Videa OpenAPI not ready (origin: ' + location.origin + ')';
+    return;
+  }
+  status.textContent = 'Searching Videa for The Matrix...';
+  try {
+    const res = await videa.searchVideos('The Matrix', 1);
+    const list = (res && Array.isArray(res.videos)) ? res.videos : [];
+    if (!list.length) {
+      status.textContent = 'No results returned from Videa.';
+      return;
+    }
+    embed(list[0].vcode);
+  } catch (e) {
+    status.textContent = 'Videa error (' + location.origin + '): ' + (e && e.message ? e.message : e);
+  }
+};
+</script>
+</body>
+</html>
