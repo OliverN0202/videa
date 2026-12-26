@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Matrix (Debug Mode)</title>
+<style>
+  body { margin: 24px; background: #111; color: #eee; font: 15px/1.5 system-ui, sans-serif; }
+  .wrap { max-width: 960px; margin: 0 auto; text-align: center; }
+  img { width: 260px; max-width: 100%; border-radius: 8px; display: block; margin: 0 auto 18px; background: #222; }
+  button { font-size: 20px; font-weight: 700; padding: 14px 36px; background: #ffc53d; color: #111; border: 0; border-radius: 10px; cursor: pointer; margin: 6px; }
+  button.secondary { font-size: 14px; font-weight: 600; padding: 8px 16px; background: #2a2f3a; color: #eee; }
+  #player iframe { width: 100%; max-width: 960px; aspect-ratio: 16/9; border: 0; margin-top: 20px; background: #000; display: block; }
+  #debug { margin-top: 24px; text-align: left; background: #1b1f27; border: 1px solid #323846; border-radius: 8px; padding: 14px; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: #b7f5b0; max-height: 360px; overflow: auto; white-space: pre-wrap; word-break: break-word; }
+  .meta { font-size: 13px; color: #a9b1c2; margin-bottom: 14px; }
+  .warn { color: #ffd166; }
+  .err { color: #ff6b6b; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h2>The Matrix — Debug Player</h2>
+  <div class="meta" id="env"></div>
+  <img id="cover" alt="The Matrix Poster">
+  <div>
+    <button id="play">▶ PLAY THE MATRIX</button>
+    <button id="copyLog" class="secondary">Copy Debug Log</button>
+    <button id="clearLog" class="secondary">Clear Log</button>
+  </div>
+  <div id="player"></div>
+  <div id="debug"></div>
+</div>
+
+<script>
+// Optional: you can paste your keys here, or leave blank and enter via prompt when testing locally.
+// Do NOT commit real keys to a public GitHub repo.
+let TMDB_TOKEN = localStorage.getItem('tmdbKey') || '';
+let VIDEA_OPEN_KEY = localStorage.getItem('videaOpenKey') || '';
+let VIDEA_PLAYER_KEY = localStorage.getItem('videaPlayerKey') || '';
+
+// Optional: paste a 16-char Videa vcode here to bypass OpenAPI search and test PlayerAPI/iframe directly.
+const HARDCODED_VCODE = '';
+
+const logEl = document.getElementById('debug');
+const envEl = document.getElementById('env');
+
+function log(level, msg, data) {
+  const ts = new Date().toISOString().slice(11, 23);
+  let line = `[${ts}] [${level}] ${msg}`;
+  if (data !== undefined) {
+    try {
+      line += ' ' + (typeof data === 'string' ? data : JSON.stringify(data));
+    } catch (e) {
+      line += ' ' + String(data);
+    }
+  }
+  const div = document.createElement('div');
+  if (level === 'WARN') div.className = 'warn';
+  if (level === 'ERROR') div.className = 'err';
+  div.textContent = line;
+  logEl.appendChild(div);
+  logEl.scrollTop = logEl.scrollHeight;
+  if (level === 'ERROR') console.error(msg, data || '');
+  else console.log(msg, data || '');
+}
+
+window.addEventListener('error', (e) => {
+  log('ERROR', 'Window error:', { message: e.message, source: e.filename, line: e.lineno, col: e.colno });
+});
+window.addEventListener('unhandledrejection', (e) => {
+  log('ERROR', 'Unhandled rejection:', e.reason && e.reason.message ? e.reason.message : String(e.reason));
+});
+
+envEl.textContent = `href=${location.href} | origin=${location.origin} | protocol=${location.protocol}`;
+log('INFO', 'Page loaded', { href: location.href, origin: location.origin, protocol: location.protocol, ua: navigator.userAgent });
+
+document.getElementById('copyLog').onclick = () => {
+  navigator.clipboard.writeText(logEl.innerText).then(
+    () => log('INFO', 'Debug log copied to clipboard.'),
+    (e) => log('WARN', 'Failed to copy log:', String(e))
+  );
+};
+document.getElementById('clearLog').onclick = () => { logEl.textContent = ''; };
+
+// Ensure keys exist (prompts once and saves to localStorage)
+function ensureKeys() {
+  if (!TMDB_TOKEN) {
+    TMDB_TOKEN = (prompt('Enter TMDB Read Access Token (starts with eyJ...) or leave blank to skip poster:') || '').trim();
+    if (TMDB_TOKEN) localStorage.setItem('tmdbKey', TMDB_TOKEN);
+  }
+  if (!HARDCODED_VCODE && !VIDEA_OPEN_KEY) {
+    VIDEA_OPEN_KEY = (prompt('Enter Videa OpenAPI key:') || '').trim();
+    if (VIDEA_OPEN_KEY) localStorage.setItem('videaOpenKey', VIDEA_OPEN_KEY);
+  }
+  if (!VIDEA_PLAYER_KEY) {
+    VIDEA_PLAYER_KEY = (prompt('Enter Videa PlayerAPI key (or leave blank for plain iframe):') || '').trim();
+    if (VIDEA_PLAYER_KEY) localStorage.setItem('videaPlayerKey', VIDEA_PLAYER_KEY);
+  }
+  log('INFO', 'Keys state', {
+    tmdb: TMDB_TOKEN ? 'set (' + TMDB_TOKEN.slice(0, 6) + '...)' : 'missing',
+    videaOpen: VIDEA_OPEN_KEY ? 'set (' + VIDEA_OPEN_KEY.slice(0, 4) + '...)' : 'missing',
+    videaPlayer: VIDEA_PLAYER_KEY ? 'set (' + VIDEA_PLAYER_KEY.slice(0, 4) + '...)' : 'missing',
+    hardcodedVcode: HARDCODED_VCODE || 'none'
+  });
+}
+
+let videa = null;
+let playerApiLoaded = false;
+
+window.videaOpenAPILoaded = function () {
+  log('INFO', 'Callback videaOpenAPILoaded fired', { hasVIDEA: !!window.VIDEA, hasClass: !!(window.VIDEA && VIDEA.VideaOpenAPI) });
+  try {
+    videa = new VIDEA.VideaOpenAPI();
+    log('INFO', 'VIDEA.VideaOpenAPI instance created');
+  } catch (e) {
+    log('ERROR', 'Failed to construct VideaOpenAPI:', e.message || String(e));
+  }
+};
+
+window.videaPlayerAPILoaded = function () {
+  playerApiLoaded = !!(window.VIDEA && typeof VIDEA.VideaPlayer === 'function');
+  log('INFO', 'Callback videaPlayerAPILoaded fired', { playerApiLoaded });
+};
+
+function loadScript(src, label) {
+  log('INFO', `Loading ${label} script`, src.replace(/key=[^&]+/, 'key=***'));
+  const s = document.createElement('script');
+  s.async = true;
+  s.defer = true;
+  s.src = src;
+  s.onload = () => log('INFO', `${label} script onload fired`);
+  s.onerror = (e) => log('ERROR', `${label} script failed to load`, String(e));
+  document.head.appendChild(s);
+}
+
+function loadPoster() {
+  if (!TMDB_TOKEN) {
+    log('WARN', 'Skipping TMDB poster fetch (no TMDB token set)');
+    return;
+  }
+  const url = TMDB_TOKEN.startsWith('eyJ')
+    ? 'https://api.themoviedb.org/3/movie/603'
+    : 'https://api.themoviedb.org/3/movie/603?api_key=' + encodeURIComponent(TMDB_TOKEN);
+  const opts = TMDB_TOKEN.startsWith('eyJ')
+    ? { headers: { Authorization: 'Bearer ' + TMDB_TOKEN } }
+    : {};
+  log('INFO', 'Fetching TMDB movie 603 (The Matrix)');
+  fetch(url, opts)
+    .then(async (r) => {
+      log('INFO', 'TMDB HTTP status', r.status);
+      const data = await r.json();
+      if (data.poster_path) {
+        const imgUrl = 'https://image.tmdb.org/t/p/w500' + data.poster_path;
+        document.getElementById('cover').src = imgUrl;
+        log('INFO', 'Poster loaded', { title: data.title, runtime: data.runtime, imgUrl });
+      } else {
+        log('WARN', 'TMDB response missing poster_path', data);
+      }
+    })
+    .catch((e) => log('ERROR', 'TMDB fetch failed:', e.message || String(e)));
+}
+
+function embedVideo(vcode) {
+  const playerDiv = document.getElementById('player');
+  const useApi = !!VIDEA_PLAYER_KEY && location.protocol !== 'file:';
+  const src = 'https://videa.hu/player?v=' + encodeURIComponent(vcode) +
+    (useApi ? '&enableJsApi=1&apiKey=' + encodeURIComponent(VIDEA_PLAYER_KEY) : '');
+  log('INFO', 'Embedding iframe', { vcode, useApi, src: src.replace(/apiKey=[^&]+/, 'apiKey=***') });
+  playerDiv.innerHTML = `<iframe id="videa_player_iframe" src="${src}" allow="autoplay; fullscreen" allowfullscreen="allowfullscreen" webkitallowfullscreen="webkitallowfullscreen" mozallowfullscreen="mozallowfullscreen" frameborder="0"></iframe>`;
+
+  if (useApi && playerApiLoaded) {
+    try {
+      new VIDEA.VideaPlayer({
+        iframeID: 'videa_player_iframe',
+        events: {
+          onReady: (target) => {
+            log('INFO', 'PlayerAPI onReady fired — calling playVideo()');
+            try { target.playVideo(); } catch (e) { log('ERROR', 'playVideo() error', e.message || String(e)); }
+          },
+          onKeyError: () => {
+            log('ERROR', 'PlayerAPI onKeyError fired — invalid PlayerAPI key or disallowed origin', { origin: location.origin });
+          }
+        }
+      });
+    } catch (e) {
+      log('ERROR', 'Failed to initialize VIDEA.VideaPlayer:', e.message || String(e));
+    }
+  } else if (useApi && !playerApiLoaded) {
+    log('WARN', 'PlayerAPI key is set, but player_api_v1.0.3.js has not fired videaPlayerAPILoaded yet.');
+  }
+}
+
+document.getElementById('play').onclick = async () => {
+  log('INFO', '--- PLAY CLICKED ---');
+  if (HARDCODED_VCODE) {
+    embedVideo(HARDCODED_VCODE);
+    return;
+  }
+  if (!videa) {
+    log('ERROR', 'videa OpenAPI object is not ready yet. Check script load errors above or wait a second.');
+    return;
+  }
+  log('INFO', 'Calling videa.searchVideos("The Matrix", 1)...');
+  try {
+    const res = await videa.searchVideos('The Matrix', 1);
+    const videos = (res && Array.isArray(res.videos)) ? res.videos : [];
+    log('INFO', 'searchVideos resolved', { totalhits: res && res.totalhits, count: videos.length });
+    if (!videos.length) {
+      log('WARN', 'No videos returned for "The Matrix"');
+      return;
+    }
+    videos.slice(0, 5).forEach((v, i) => log('INFO', `Hit #${i + 1}`, { vcode: v.vcode, title: v.title, duration: v.duration }));
+    embedVideo(videos[0].vcode);
+  } catch (e) {
+    log('ERROR', 'searchVideos rejected', { message: e && e.message, name: e && e.name, raw: e });
+  }
+};
+
+// Boot
+ensureKeys();
+loadPoster();
+if (!HARDCODED_VCODE && VIDEA_OPEN_KEY) {
+  loadScript('https://videa.hu/static/api/open_api_v1.0.2.js?key=' + encodeURIComponent(VIDEA_OPEN_KEY) + '&callback=videaOpenAPILoaded', 'OpenAPI');
+}
+if (VIDEA_PLAYER_KEY) {
+  loadScript('https://videa.hu/static/api/player_api_v1.0.3.js?key=' + encodeURIComponent(VIDEA_PLAYER_KEY) + '&callback=videaPlayerAPILoaded', 'PlayerAPI');
+}
+</script>
+</body>
+</html>
+```[cite: 4]
